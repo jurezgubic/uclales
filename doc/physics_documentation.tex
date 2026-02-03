@@ -1,0 +1,491 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{hyperref}
+\usepackage{geometry}
+\geometry{margin=1in}
+
+\title{UCLALES Physics Documentation:\\Temperature, Density, Buoyancy, and Water Species}
+\author{Generated from UCLALES Source Code}
+\date{}
+
+\begin{document}
+\maketitle
+\tableofcontents
+\newpage
+
+%=============================================================================
+\section{Overview}
+%=============================================================================
+
+UCLALES (UCLA Large Eddy Simulation) uses an anelastic approximation for atmospheric dynamics with multiple levels of thermodynamic complexity controlled by the \texttt{level} parameter:
+
+\begin{itemize}
+    \item \textbf{Level 0}: Dry dynamics (no moisture)
+    \item \textbf{Level 1}: Dry thermodynamics with water vapor only
+    \item \textbf{Level 2}: Warm cloud microphysics (liquid water via saturation adjustment)
+    \item \textbf{Level 3}: Warm rain microphysics (1-moment: rain mass and number)
+    \item \textbf{Level 4}: Ice microphysics (2-moment: ice, snow, graupel)
+    \item \textbf{Level 5}: Hail microphysics (2-moment: adds hail)
+\end{itemize}
+
+%=============================================================================
+\section{Physical Constants}
+%=============================================================================
+
+The fundamental physical constants are defined in \texttt{src/defs.f90}:
+
+\begin{table}[h]
+\centering
+\begin{tabular}{lccl}
+\toprule
+\textbf{Symbol} & \textbf{Variable} & \textbf{Value} & \textbf{Description} \\
+\midrule
+$R_d$ & \texttt{R} & 287.04 J/(kg$\cdot$K) & Gas constant for dry air \\
+$R_v$ & \texttt{Rm} & 461.5 J/(kg$\cdot$K) & Gas constant for water vapor \\
+$\epsilon$ & \texttt{ep} & $R_d/R_v = 0.622$ & Molecular weight ratio \\
+$\epsilon_2$ & \texttt{ep2} & $R_v/R_d - 1 = 0.608$ & Virtual temperature factor \\
+$c_p$ & \texttt{cp} & 1005 J/(kg$\cdot$K) & Specific heat at constant pressure \\
+$c_v$ & \texttt{cv} & $c_p - R_d = 718$ J/(kg$\cdot$K) & Specific heat at constant volume \\
+$g$ & \texttt{g} & 9.8 m/s$^2$ & Gravitational acceleration \\
+$p_{00}$ & \texttt{p00} & $10^5$ Pa & Reference pressure \\
+$L_v$ & \texttt{alvl} & $2.5 \times 10^6$ J/kg & Latent heat of vaporization \\
+$L_s$ & \texttt{alvi} & $2.834 \times 10^6$ J/kg & Latent heat of sublimation \\
+$T_{\text{melt}}$ & \texttt{tmelt} & 273.16 K & Melting temperature \\
+$\rho_w$ & \texttt{rowt} & 1000 kg/m$^3$ & Liquid water density \\
+$\rho_{\text{ice}}$ & \texttt{roice} & 900 kg/m$^3$ & Ice density \\
+\bottomrule
+\end{tabular}
+\caption{Physical constants used in UCLALES}
+\end{table}
+
+Derived constants:
+\begin{align}
+\kappa &= \frac{R_d}{c_p} = 0.2854 \\
+\frac{c_p}{R_d} &= 3.504
+\end{align}
+
+%=============================================================================
+\section{Temperature and Thermodynamic Variables}
+%=============================================================================
+
+\subsection{Exner Function}
+
+The Exner function $\Pi$ is central to the thermodynamic calculations:
+\begin{equation}
+\Pi = \left(\frac{p}{p_{00}}\right)^{R_d/c_p} = \left(\frac{p}{p_{00}}\right)^\kappa
+\end{equation}
+
+In the code (\texttt{thrm.f90:108,154}), it is computed from base state and perturbation components:
+\begin{equation}
+\Pi = \frac{\pi_0(k) + \pi_1(k) + \pi'(k,i,j)}{c_p}
+\end{equation}
+
+where:
+\begin{itemize}
+    \item $\pi_0(k)$: Base state Exner function (1D profile)
+    \item $\pi_1(k)$: Perturbation Exner function (1D, updated dynamically)
+    \item $\pi'(k,i,j)$: 3D Exner function perturbation (\texttt{a\_pexnr})
+\end{itemize}
+
+\subsection{Pressure}
+
+Pressure is diagnosed from the Exner function (\texttt{thrm.f90:109,155}):
+\begin{equation}
+p = p_{00} \cdot \Pi^{c_p/R_d}
+\end{equation}
+
+\subsection{Potential Temperature}
+
+The potential temperature $\theta$ is related to the prognostic liquid potential temperature $\theta_l$ (\texttt{thrm.f90:110}):
+\begin{equation}
+\theta = \theta_l + \theta_{00}
+\end{equation}
+
+where $\theta_{00}$ is the reference potential temperature (default: 288 K, defined in \texttt{grid.f90:40}).
+
+\subsection{Absolute Temperature}
+
+Temperature is computed from potential temperature and Exner function (\texttt{thrm.f90:111}):
+\begin{equation}
+T = \theta \cdot \Pi
+\end{equation}
+
+\subsection{Liquid Potential Temperature}
+
+The liquid potential temperature is defined as:
+\begin{equation}
+\theta_l = \theta - \frac{L_v}{c_p} \cdot \frac{r_l}{\Pi}
+\end{equation}
+
+where $r_l$ is the liquid water mixing ratio. This is the prognostic thermodynamic variable (\texttt{a\_tp}).
+
+%=============================================================================
+\section{Water Species}
+%=============================================================================
+
+\subsection{Water Species Variables}
+
+The model tracks different water species depending on the thermodynamic level:
+
+\begin{table}[h]
+\centering
+\begin{tabular}{llll}
+\toprule
+\textbf{Variable} & \textbf{Code Name} & \textbf{Level} & \textbf{Description} \\
+\midrule
+$r_t$ & \texttt{a\_rp} & $\geq 1$ & Total water mixing ratio \\
+$r_v$ & \texttt{vapor} & $\geq 1$ & Water vapor mixing ratio (diagnostic) \\
+$r_l$ & \texttt{liquid} & $\geq 2$ & Cloud liquid water (diagnostic) \\
+$r_r$ & \texttt{a\_rpp} & $\geq 3$ & Rain water mixing ratio \\
+$N_r$ & \texttt{a\_npp} & $\geq 3$ & Rain droplet number concentration \\
+$r_i$ & \texttt{a\_ricep} & $\geq 4$ & Ice mixing ratio \\
+$N_i$ & \texttt{a\_nicep} & $\geq 4$ & Ice crystal number concentration \\
+$r_s$ & \texttt{a\_rsnowp} & $\geq 4$ & Snow mixing ratio \\
+$r_g$ & \texttt{a\_rgrp} & $\geq 4$ & Graupel mixing ratio \\
+$N_s$ & \texttt{a\_nsnowp} & $= 5$ & Snow number concentration \\
+$N_g$ & \texttt{a\_ngrp} & $= 5$ & Graupel number concentration \\
+$r_h$ & \texttt{a\_rhailp} & $= 5$ & Hail mixing ratio \\
+$N_h$ & \texttt{a\_nhailp} & $= 5$ & Hail number concentration \\
+\bottomrule
+\end{tabular}
+\caption{Water species variables by thermodynamic level}
+\end{table}
+
+\subsection{Total Water Conservation}
+
+For levels 2 and above:
+\begin{equation}
+r_t = r_v + r_l + r_r + r_i + r_s + r_g + r_h
+\end{equation}
+
+The cloud liquid water is diagnosed through saturation adjustment (not prognostic).
+
+\subsection{Saturation Mixing Ratio Over Liquid Water}
+
+The saturation mixing ratio over liquid water is computed in \texttt{thrm.f90:231-252}:
+\begin{equation}
+r_{sl}(p, T) = \frac{0.622 \cdot e_{sl}(T)}{p - e_{sl}(T)}
+\end{equation}
+
+The saturation vapor pressure over liquid water uses an 8th-order polynomial fit:
+\begin{equation}
+e_{sl}(T) = \sum_{n=0}^{8} c_n \cdot x^n
+\end{equation}
+
+where $x = \max(-80, T - T_{\text{melt}})$ and the coefficients are:
+
+\begin{align}
+c_0 &= 0.6105851 \times 10^3 & c_1 &= 0.4440316 \times 10^2 \\
+c_2 &= 0.1430341 \times 10^1 & c_3 &= 0.2641412 \times 10^{-1} \\
+c_4 &= 0.2995057 \times 10^{-3} & c_5 &= 0.2031998 \times 10^{-5} \\
+c_6 &= 0.6936113 \times 10^{-8} & c_7 &= 0.2564861 \times 10^{-11} \\
+c_8 &= -0.3704404 \times 10^{-13}
+\end{align}
+
+\subsection{Saturation Mixing Ratio Over Ice}
+
+For levels $> 3$, saturation over ice is also computed (\texttt{thrm.f90:258-278}):
+\begin{equation}
+r_{si}(p, T) = \frac{0.622 \cdot e_{si}(T)}{p - e_{si}(T)}
+\end{equation}
+
+with ice saturation vapor pressure:
+\begin{equation}
+e_{si}(T) = \sum_{n=0}^{8} c_n^{(i)} \cdot x^n
+\end{equation}
+
+Ice coefficients:
+\begin{align}
+c_0^{(i)} &= 0.6114327 \times 10^3 & c_1^{(i)} &= 0.5027041 \times 10^2 \\
+c_2^{(i)} &= 0.1875982 \times 10^1 & c_3^{(i)} &= 0.4158303 \times 10^{-1} \\
+c_4^{(i)} &= 0.5992408 \times 10^{-3} & c_5^{(i)} &= 0.5743775 \times 10^{-5} \\
+c_6^{(i)} &= 0.3566847 \times 10^{-7} & c_7^{(i)} &= 0.1306802 \times 10^{-9} \\
+c_8^{(i)} &= 0.2152144 \times 10^{-12}
+\end{align}
+
+%=============================================================================
+\section{Saturation Adjustment}
+%=============================================================================
+
+For levels $\geq 2$, the saturation adjustment scheme diagnoses cloud liquid water from total water (\texttt{thrm.f90:126-201}).
+
+\subsection{Algorithm}
+
+\textbf{Step 1: Initial State}
+
+Calculate initial temperature from liquid potential temperature:
+\begin{equation}
+T_{li} = (\theta_l + \theta_{00}) \cdot \Pi
+\end{equation}
+
+\textbf{Step 2: Initial Condensate Estimate}
+
+Compute initial saturation and condensate:
+\begin{align}
+r_{s} &= r_{sl}(p, T) \\
+r_c &= \max(r_t - r_s, 0)
+\end{align}
+
+\textbf{Step 3: Newton-Raphson Iteration}
+
+If $r_c > 0$ (saturated), iterate to find consistent temperature:
+
+\begin{equation}
+T^{n+1} = T^n - \frac{T^n - T_{li}\left(1 + \frac{L_v r_c}{c_p T^n}\right)}{1 + \frac{L_v T_{li}}{c_p}\left(\frac{r_c}{T^n} + (1 + r_s \epsilon) \frac{r_s L_v}{R_v (T^n)^2}\right)}
+\end{equation}
+
+The iteration continues until $|T^{n+1} - T^n| < 10^{-4}$ K.
+
+\textbf{Step 4: Final Diagnosis}
+
+After convergence:
+\begin{align}
+r_c &= \max(r_t - r_{sl}(p, T), 0) \\
+r_v &= r_t - r_c \\
+\theta &= T / \Pi
+\end{align}
+
+%=============================================================================
+\section{Density}
+%=============================================================================
+
+\subsection{Reference State Density}
+
+The reference state density $\rho_0(z)$ is a 1D vertical profile (\texttt{dn0} in \texttt{grid.f90:75}) initialized from hydrostatic balance during model setup.
+
+\subsection{Anelastic Approximation}
+
+UCLALES uses the anelastic approximation where the continuity equation becomes:
+\begin{equation}
+\nabla \cdot (\rho_0 \mathbf{u}) = 0
+\end{equation}
+
+This filters acoustic waves while retaining buoyancy-driven motions.
+
+\subsection{Virtual Potential Temperature}
+
+The virtual potential temperature accounts for moisture effects on density (\texttt{step.f90:697}):
+\begin{equation}
+\theta_v = \theta (1 + \epsilon_2 r_v) = \theta \left(1 + \frac{R_v - R_d}{R_d} r_v\right)
+\end{equation}
+
+where $\epsilon_2 = R_v/R_d - 1 \approx 0.608$.
+
+%=============================================================================
+\section{Buoyancy}
+%=============================================================================
+
+Buoyancy is computed in \texttt{step.f90:674-711} and depends on the thermodynamic level.
+
+\subsection{Level 0: Dry Buoyancy}
+
+For dry dynamics:
+\begin{equation}
+B = \frac{g}{2} \left(\frac{\theta - \theta_{00}}{\theta_{00}}\right) = \frac{g}{2} \cdot \frac{\theta'}{\theta_{00}}
+\end{equation}
+
+\subsection{Level 1: Moist (Vapor Only) Buoyancy}
+
+Including water vapor effects:
+\begin{equation}
+B = \frac{g}{2} \left(\frac{\theta(1 + \epsilon_2 r_v) - \theta_{00}}{\theta_{00}}\right) = \frac{g}{2} \cdot \frac{\theta_v - \theta_{00}}{\theta_{00}}
+\end{equation}
+
+\subsection{Levels 2+: Full Moist Buoyancy with Condensate Loading}
+
+Including condensate loading effects:
+\begin{equation}
+B = \frac{g}{2} \left[\frac{\theta(1 + \epsilon_2 r_v) - \theta_{00}}{\theta_{00}} - r_{\text{total}}\right]
+\end{equation}
+
+where the total condensate loading $r_{\text{total}}$ includes all hydrometeors:
+
+\begin{equation}
+r_{\text{total}} = \begin{cases}
+r_l & \text{level} = 2 \\
+r_l + r_r & \text{level} = 3 \\
+r_l + r_r + r_i + r_s + r_g & \text{level} = 4 \\
+r_l + r_r + r_i + r_s + r_g + r_h & \text{level} = 5
+\end{cases}
+\end{equation}
+
+This is implemented in \texttt{step.f90:652-656}:
+\begin{verbatim}
+rl = 0.
+if (level>1) rl = liquid
+if (level>2) rl = rl + a_rpp
+if (level>3) rl = rl + a_ricep + a_rsnowp + a_rgrp
+if (level>4) rl = rl + a_rhailp
+\end{verbatim}
+
+\subsection{Buoyancy Tendency for Vertical Velocity}
+
+The buoyancy acceleration is added to the vertical velocity tendency (\texttt{step.f90:705-707}):
+\begin{equation}
+\frac{\partial w}{\partial t}\bigg|_{\text{buoy}} = B(k) + B(k+1)
+\end{equation}
+
+This vertical averaging places the buoyancy force at the correct staggered grid location.
+
+%=============================================================================
+\section{Brunt-V\"ais\"al\"a Frequency}
+%=============================================================================
+
+The Brunt-V\"ais\"al\"a frequency $N^2$ is computed in \texttt{thrm.f90:316-460} for SGS modeling and stability diagnostics.
+
+\subsection{Level 0: Dry Static Stability}
+
+\begin{equation}
+N^2 = \frac{g}{\Delta z_m} \cdot \frac{\theta_{k+1} - \theta_k}{\theta_{00}}
+\end{equation}
+
+\subsection{Level 1: With Water Vapor}
+
+Using virtual potential temperature:
+\begin{equation}
+N^2 = \frac{g}{\Delta z_m} \cdot \frac{\theta_{v,k+1} - \theta_{v,k}}{\theta_{00}}
+\end{equation}
+
+where $\theta_{v,k} = \theta_k (1 + \epsilon_2 r_{t,k})$.
+
+\subsection{Levels 2+: Saturated/Unsaturated Distinction}
+
+For saturated conditions ($r_t > r_s$ at both levels $k$ and $k+1$):
+\begin{align}
+A &= \frac{1 - \bar{r}_t + \bar{r}_s C_1}{1 + C_2 \bar{r}_s} \\
+B_N &= C_3 A - 1
+\end{align}
+
+For unsaturated conditions:
+\begin{align}
+A &= 1 + \epsilon_2 \bar{r}_t \\
+B_N &= \epsilon_2
+\end{align}
+
+Then:
+\begin{equation}
+N^2 = \frac{g}{\Delta z_m} \left[A \cdot \frac{\theta_{l,k+1} - \theta_{l,k}}{\theta_{00}} + B_N (r_{t,k+1} - r_{t,k})\right]
+\end{equation}
+
+where the auxiliary coefficients are:
+\begin{align}
+C_1 &= \frac{1 + \epsilon L_v / (R_d T)}{\epsilon} \\
+C_2 &= \frac{\epsilon L_v^2}{R_d c_p T^2} \\
+C_3 &= \frac{L_v}{c_p T}
+\end{align}
+
+%=============================================================================
+\section{Exner Function Update}
+%=============================================================================
+
+The perturbation Exner function $\pi_1$ is updated to maintain consistency with the vertical acceleration (\texttt{thrm.f90:69-83}):
+
+\begin{equation}
+\pi_1(k) = \pi_1(k-1) + \overline{\left(\frac{\partial w}{\partial t}\right)}_{k-1} \cdot \frac{z_t(k) - z_t(k-1)}{\theta_{00}}
+\end{equation}
+
+where $\overline{(\partial w/\partial t)}$ is the horizontally-averaged vertical acceleration.
+
+%=============================================================================
+\section{Time Integration}
+%=============================================================================
+
+UCLALES uses a 3-stage low-storage Runge-Kutta scheme (\texttt{step.f90:294-394}):
+
+\begin{equation}
+\phi^{n+1} = \phi^n + \Delta t \left[\alpha_s \cdot T_1 + \beta_s \cdot T_2\right]
+\end{equation}
+
+with coefficients (\texttt{grid.f90:69-70}):
+\begin{align}
+\alpha &= \left(\frac{8}{15}, -\frac{17}{60}, \frac{3}{4}\right) \\
+\beta &= \left(0, \frac{5}{12}, -\frac{5}{12}\right)
+\end{align}
+
+\subsection{Tendency Computation Order (per RK stage)}
+
+\begin{enumerate}
+    \item Zero tendency arrays
+    \item Thermodynamics: compute $T$, $p$, $r_v$, $r_l$
+    \item Surface fluxes
+    \item SGS diffusion
+    \item Scalar advection (monotone or centered)
+    \item Momentum advection
+    \item Forcings (radiation, large-scale)
+    \item Microphysics (if level $\geq 1$)
+    \item Coriolis acceleration
+    \item Buoyancy
+    \item Sponge layer damping
+    \item Update prognostic variables
+    \item Pressure solver (anelastic constraint)
+    \item Set velocity boundary conditions
+\end{enumerate}
+
+%=============================================================================
+\section{Code Reference Summary}
+%=============================================================================
+
+\begin{table}[h]
+\centering
+\begin{tabular}{lll}
+\toprule
+\textbf{Physics} & \textbf{File} & \textbf{Key Lines} \\
+\midrule
+Constants & \texttt{src/defs.f90} & 25--47 \\
+Thermodynamics dispatch & \texttt{src/thrm.f90} & 32--61 \\
+Dry thermodynamics & \texttt{src/thrm.f90} & 90--117 \\
+Saturation adjustment & \texttt{src/thrm.f90} & 126--201 \\
+Saturation over liquid & \texttt{src/thrm.f90} & 231--252 \\
+Saturation over ice & \texttt{src/thrm.f90} & 258--278 \\
+Brunt-V\"ais\"al\"a & \texttt{src/thrm.f90} & 316--460 \\
+Exner update & \texttt{src/thrm.f90} & 69--83 \\
+Buoyancy driver & \texttt{src/step.f90} & 643--668 \\
+Buoyancy calculation & \texttt{src/step.f90} & 674--711 \\
+Time stepping & \texttt{src/step.f90} & 294--394 \\
+Variable definitions & \texttt{src/grid.f90} & 107--152 \\
+Level definitions & \texttt{src/grid.f90} & 50, 253--266 \\
+\bottomrule
+\end{tabular}
+\caption{Code file and line references for physics routines}
+\end{table}
+
+%=============================================================================
+\section{Summary of Key Equations for Implementation}
+%=============================================================================
+
+\subsection{Essential Thermodynamic Relations}
+
+\begin{tcolorbox}[title=Core Equations]
+\textbf{Exner function:}
+\begin{equation}
+\Pi = \frac{\pi_0 + \pi_1 + \pi'}{c_p}
+\end{equation}
+
+\textbf{Pressure:}
+\begin{equation}
+p = p_{00} \cdot \Pi^{c_p/R_d}
+\end{equation}
+
+\textbf{Temperature:}
+\begin{equation}
+T = (\theta_l + \theta_{00}) \cdot \Pi
+\end{equation}
+
+\textbf{Saturation mixing ratio:}
+\begin{equation}
+r_s = \frac{0.622 \cdot e_s(T)}{p - e_s(T)}
+\end{equation}
+
+\textbf{Cloud water (saturation adjustment):}
+\begin{equation}
+r_c = \max(r_t - r_s, 0)
+\end{equation}
+
+\textbf{Buoyancy (full):}
+\begin{equation}
+B = \frac{g}{2}\left[\frac{\theta(1 + 0.608 \cdot r_v) - \theta_{00}}{\theta_{00}} - r_{\text{condensate}}\right]
+\end{equation}
+\end{tcolorbox}
+
+\end{document}
